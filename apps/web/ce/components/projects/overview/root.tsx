@@ -325,6 +325,14 @@ export const ProjectOverviewRoot = observer(function ProjectOverviewRoot() {
 
       <OverviewSummary overview={data} saving={savingSchedule} onScheduleChange={handleScheduleChange} />
 
+      {/* The way out to the rest of the project, straight under the header.
+          It sat at the very bottom, below every section, so the shortcuts that
+          exist to save a click cost a scroll first. Navigation, so it is not on
+          the printout. */}
+      <div className="print-hide">
+        <OverviewJumpBar project={data.project} />
+      </div>
+
       {/* The same panel the Pages view shows — one row per link, each editable in
           place. Reused rather than reimplemented so the two never drift apart. */}
       <div id={LINKS_ANCHOR}>
@@ -340,6 +348,8 @@ export const ProjectOverviewRoot = observer(function ProjectOverviewRoot() {
               // The warnings are computed server-side, so the one a fix just
               // cleared only disappears on a refetch.
               onFixed={refresh}
+              projectWindow={data.schedule}
+              derivedWindow={data.derived}
             />
           </div>
         </OverviewSection>
@@ -384,8 +394,6 @@ export const ProjectOverviewRoot = observer(function ProjectOverviewRoot() {
           <OverviewRecentPages pages={data.pages} />
         </OverviewSection>
       )}
-
-      <OverviewJumpBar project={data.project} />
 
       <div className="flex flex-wrap items-center gap-2 border-t border-subtle pt-4">
         <button

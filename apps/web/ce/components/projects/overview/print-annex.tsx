@@ -201,8 +201,8 @@ export const OverviewPrintAnnex = observer(function OverviewPrintAnnex({ overvie
                   across currencies. The funder report converts; this does not,
                   and the two used to disagree without either saying why. */}
               <p className="mb-1 text-10 text-tertiary">
-                Human time, estimated from the dated work items. Each discipline is stated in the currency its rate is
-                recorded in; nothing here is converted.
+                Human time, from recorded effort: what a finished task took where somebody said, its estimate otherwise.
+                Each discipline is stated in the currency its rate is recorded in; nothing here is converted.
               </p>
               <ul className="space-y-0.5">
                 {labourRows.map((row) => (

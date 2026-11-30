@@ -108,6 +108,10 @@ export function ReportDocument({
   // "≈" only when something really was converted. A grant report that marks an
   // exact figure as approximate is a report whose marks nobody reads.
   const mark = alloc?.converted ? "≈ " : "";
+  // The committed total cut into spent / unconfirmed / to come, in the currency
+  // `committed` is in, and the work items the labour figure could not cost.
+  const cut = alloc?.breakdown;
+  const gap = budget?.labour?.unestimated;
   // Approved-but-unspent is a real claim on the budget and the reason a report
   // can look healthy the week before it is not.
   const outstanding = requests.filter((r) => r.status === "approved" || r.status === "ordered");
@@ -195,10 +199,37 @@ export function ReportDocument({
                 projects the screen reported as fully committed — and it was the
                 €0 that went to the funder. */}
             <Row left="Committed" right={`${mark}${money(alloc.committed, committedCcy)}`} />
+            {/* The committed total is the whole plan: work done and work still
+                to do, lines paid and lines only budgeted. A funder reading
+                "committed" as "spent" reads a project a third of the way through
+                its money as out of it, so the two halves are stated. Absent on an
+                older server, where the report is what it was. */}
+            {cut && (
+              <>
+                <Row left="   of which spent so far" right={`${mark}${money(cut.spent, committedCcy)}`} muted />
+                {cut.unconfirmed > 0 && (
+                  <Row
+                    left="   of which finished, actual not recorded"
+                    right={`${mark}${money(cut.unconfirmed, committedCcy)}`}
+                    muted
+                  />
+                )}
+                <Row left="   of which still to come" right={`${mark}${money(cut.to_come, committedCcy)}`} muted />
+              </>
+            )}
             <Row
               left="Remaining"
               right={alloc.remaining == null ? "—" : `${mark}${money(alloc.remaining, currency)}`}
             />
+            {/* A stated omission. Without it a reader cannot tell a project with
+                little work from one whose work nobody has estimated. */}
+            {gap && gap.items > 0 && (
+              <Text style={styles.caveat}>
+                {gap.counted
+                  ? `Human time includes ${gap.items} work ${gap.items === 1 ? "item" : "items"} with no recorded effort, costed from ${gap.items === 1 ? "its" : "their"} planned dates (${gap.days} working days).`
+                  : `Human time is costed from recorded effort. ${gap.items} dated work ${gap.items === 1 ? "item has" : "items have"} none recorded and ${gap.items === 1 ? "is" : "are"} not included.`}
+              </Text>
+            )}
             {alloc.basis_mismatch && (
               <Text style={styles.caveat}>
                 The budget is held in {currency}, which cannot be converted to or from euros and sterling. The committed

@@ -168,6 +168,37 @@ export const PROJECT_LIFECYCLE_STATUSES: { key: TProjectLifecycleStatus; label: 
   { key: "cancelled", label: "Cancelled", color: "#9ca3af" },
 ];
 
+/** Which labour counts as already spent. See `TProjectSchedule.cost_spent_basis`. */
+export type TCostSpentBasis = "finished" | "recorded";
+
+/** The committed total, cut by how much is known about each part. Every figure is
+ *  in `currency`. `spent + unconfirmed + to_come === total`, and `total` is the
+ *  committed figure reached bucket by bucket. */
+export type TCostBreakdown = {
+  currency: string;
+  spent_basis: TCostSpentBasis;
+  /** Days somebody typed as actually spent, costed. */
+  labour_recorded: number;
+  /** Finished work with no recorded actual, valued at its estimate. */
+  labour_finished: number;
+  /** Open work: still to come. */
+  labour_open: number;
+  expenses_actual: number;
+  expenses_planned: number;
+  /** The labour counted as spent under the basis. */
+  labour_spent: number;
+  /** Paid expense lines plus `labour_spent`. */
+  spent: number;
+  /** `labour_finished` when the basis is "recorded", else 0. */
+  unconfirmed: number;
+  /** Open work plus expense lines still only budgeted. */
+  to_come: number;
+  total: number;
+};
+
+/** One of the three degrees of certainty the labour figure is made of. */
+export type TLabourBucket = { items: number; days: number; totals: TMoney[] };
+
 export type TProjectSchedule = {
   /** The project's lifecycle status (Active / On hold / Completed / Cancelled). Writable
    *  through the schedule endpoint; the projects list also surfaces it read-only. */
@@ -180,6 +211,14 @@ export type TProjectSchedule = {
    *  budget view reports differently from zero. */
   budget_amount?: number | null;
   budget_currency?: string;
+  /** Whether a dated work item nobody put an effort on is costed from its
+   *  calendar window. Off by default: the window is when the work may happen, not
+   *  how much of it there is. Lead-only to change, enforced server-side. */
+  cost_count_unestimated?: boolean;
+  /** What counts as labour already spent: every finished item ("finished"), or
+   *  only days somebody recorded as actually spent ("recorded"). The total is the
+   *  same either way. Lead-only to change, enforced server-side. */
+  cost_spent_basis?: TCostSpentBasis;
   /** A hard stop on moving anything from the timeline. Not a permission: the lead
    *  locks it too, because it says "this plan is agreed", not "you may not". */
   timeline_locked?: boolean;
@@ -636,6 +675,9 @@ export type TBudgetDisplay = {
   expenses_planned: number;
   expenses_actual: number;
   unconvertible: string[];
+  /** The same cut `allocation.breakdown` makes, in this block's currency. Absent
+   *  on an older server. */
+  breakdown?: TCostBreakdown | null;
 };
 
 /** One cumulative point on the spend curve. Both figures are in the curve's own
@@ -644,9 +686,9 @@ export type TSpendCurvePoint = { date: string; committed: number; spent: number 
 
 /** The spend curve, computed by `_spend_curve` on the server.
  *
- *  `committed` is human time plus every expense line; `spent` is only the lines
- *  marked paid. Labour is never `spent` — it is derived from a plan and there is
- *  no receipt behind it. Every omission is counted rather than dropped in
+ *  `committed` is human time plus every expense line; `spent` is the lines marked
+ *  paid plus the labour the project counts as spent (recorded actuals, and
+ *  finished work when its basis says so). Every omission is counted rather than dropped in
  *  silence, because a curve missing a third of the money is worse than one that
  *  says which third. */
 export type TSpendCurve = {
@@ -743,7 +785,13 @@ export type TProjectBudget = {
      *  "≈". False means every figure was already in this currency and the total
      *  is exact. Absent on an older server. */
     converted?: boolean;
+    /** Spent, unconfirmed and still to come, in `committed_currency`. Absent on
+     *  an older server. */
+    breakdown?: TCostBreakdown;
   };
+  /** The policy the figures were computed under. Changed through the schedule
+   *  PATCH, by the lead. Absent on an older server. */
+  cost_policy?: { count_unestimated: boolean; spent_basis: TCostSpentBasis };
   /** Derived from the plan, so it moves whenever the plan does. */
   labour: {
     by_role: {
@@ -762,6 +810,25 @@ export type TProjectBudget = {
      *  that just showed a smaller number would read as an estimate that shrank.
      *  Absent on an older server. */
     supplied_items?: number;
+    /** The total above, by how much is known: `recorded` (actuals), `finished`
+     *  (done, never confirmed, valued at the estimate), `open` (to come). Absent
+     *  on an older server. */
+    buckets?: { recorded: TLabourBucket; finished: TLabourBucket; open: TLabourBucket };
+    /** Dated items nobody put an effort on. `counted` says whether the figures
+     *  include them (costed from their window); `totals` is what the windows are
+     *  worth either way. Absent on an older server. */
+    unestimated?: {
+      items: number;
+      finished: number;
+      open: number;
+      days: number;
+      totals: TMoney[];
+      counted: boolean;
+    };
+    /** Cancelled items with nothing recorded against them: not money. */
+    cancelled_items?: number;
+    /** Items carrying an effort but no date to place them on, left out. */
+    undated_with_effort?: number;
   };
   /** Entered by a person, and usually the only figure with a receipt behind it. */
   expenses: {

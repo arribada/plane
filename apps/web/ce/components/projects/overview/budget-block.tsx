@@ -11,7 +11,7 @@
  * typed and usually has a receipt for. One combined figure would lend the estimate
  * the authority of the receipt.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { observer } from "mobx-react";
 import { useParams } from "next/navigation";
 import {
@@ -37,6 +37,7 @@ import { downloadText } from "@/plane-web/components/gantt-chart/export";
 import { ExpenseModal } from "@/plane-web/components/workspace/expense-modal";
 import { apiErrorMessage } from "@/plane-web/services/api-error";
 import { buildBudgetCsv } from "./budget-export";
+import { CostBreakdown } from "./cost-breakdown";
 import { decisionVerb, statusPill } from "./helpers";
 import { SpendAnalysis } from "./spend-analysis";
 import { SpendCurve } from "./spend-curve";
@@ -44,6 +45,7 @@ import { useProject } from "@/hooks/store/use-project";
 import { useUserPermissions } from "@/hooks/store/user";
 import { ArribadaService } from "@/plane-web/services/arribada.service";
 import type {
+  TCostSpentBasis,
   TCurrencySettings,
   TExpenseCategory,
   TProcurementRequest,
@@ -53,6 +55,10 @@ import type {
   TRolePreset,
   TRoleRate,
 } from "@/plane-web/types/arribada";
+
+// Loaded when somebody presses "Record effort", not with the sheet: it brings
+// the work-item side panel's store with it, which nothing else here needs.
+const EffortGapModal = lazy(() => import("./effort-gap-modal").then((module) => ({ default: module.EffortGapModal })));
 
 const CATEGORIES: { value: TExpenseCategory; label: string }[] = [
   { value: "hardware", label: "Hardware & components" },
@@ -284,6 +290,27 @@ export const OverviewBudgetBlock = observer(function OverviewBudgetBlock() {
         title: "Couldn't save the exchange rate",
         message: "Every converted figure on screen still uses the old one.",
       });
+    }
+  };
+
+  // How this project is costed. The two switches are saved on the project, not
+  // kept in this tab: the funder report reads the same policy, so a figure seen
+  // here is the figure that leaves the building.
+  const [policySaving, setPolicySaving] = useState(false);
+  const [effortGapOpen, setEffortGapOpen] = useState(false);
+  const savePolicy = async (patch: { cost_count_unestimated?: boolean; cost_spent_basis?: TCostSpentBasis }) => {
+    setPolicySaving(true);
+    try {
+      await service.updateSchedule(slug, pid, patch);
+      await load(displayCcy);
+    } catch (error) {
+      setToast({
+        type: TOAST_TYPE.ERROR,
+        title: "Couldn't change how this project is costed",
+        message: apiErrorMessage(error, "Nothing was changed. Only the project lead can."),
+      });
+    } finally {
+      setPolicySaving(false);
     }
   };
 
@@ -521,6 +548,20 @@ export const OverviewBudgetBlock = observer(function OverviewBudgetBlock() {
   // rate in the workspace, so the caveat named the project's entire cost as
   // excluded from the project's cost.
   const missing = useDisp && disp ? disp.unconvertible : (alloc?.excluded_currencies ?? []);
+  // The same total, cut into spent / unconfirmed / to come, from whichever
+  // block is on screen so it is in the currency the headline is in. Absent on an
+  // older server, where the plain bar below still draws.
+  const cut = (useDisp ? disp?.breakdown : null) ?? alloc?.breakdown ?? null;
+  // The ceiling in the cut's own currency, or none: across two bases there is no
+  // honest "left", which is the reason `remaining` is withheld too.
+  const cutCeiling = !cut
+    ? null
+    : useDisp
+      ? (disp?.allocation ?? null)
+      : alloc?.basis_mismatch
+        ? null
+        : (alloc?.amount ?? null);
+  const figCut = (amount: number) => (!cut ? "" : near ? approx(amount, cut.currency) : money(amount, cut.currency));
   const options = currency?.available?.length ? currency.available : ["EUR", "GBP"];
 
   return (
@@ -607,7 +648,25 @@ export const OverviewBudgetBlock = observer(function OverviewBudgetBlock() {
           )}
         </div>
 
-        {shownAmount != null && shownPercent != null && (
+        {/* Spent, to come and the total, in place of one bar that could only say
+            "committed". Drawn with or without a budget: a project nobody has
+            allocated money to still costs something. */}
+        {cut && (
+          <CostBreakdown
+            breakdown={cut}
+            allocation={cutCeiling}
+            fig={figCut}
+            money={money}
+            policy={budget?.cost_policy}
+            labour={labour}
+            canEdit={canEdit}
+            saving={policySaving}
+            onPolicyChange={(patch) => void savePolicy(patch)}
+            onRecordEffort={() => setEffortGapOpen(true)}
+          />
+        )}
+
+        {!cut && shownAmount != null && shownPercent != null && (
           <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-layer-1">
             <div
               className={cn("h-full rounded-full", over ? "bg-danger-primary" : "bg-accent-primary")}
@@ -789,7 +848,8 @@ export const OverviewBudgetBlock = observer(function OverviewBudgetBlock() {
             <p className="text-11 text-tertiary">recorded as {recorded(labour.totals)}</p>
           ) : null}
           <p className="mt-0.5 text-11 text-tertiary">
-            Estimated from the dated work items — it moves when the plan moves.
+            From recorded effort: what a finished task took when somebody said, its estimate otherwise. Never from the
+            length of its date window{labour?.unestimated?.counted ? ", except the items listed above" : ""}.
           </p>
           {/* A stated omission, not a silent one. Without this the figure simply
               looks smaller, which is indistinguishable from work somebody forgot
@@ -926,6 +986,12 @@ export const OverviewBudgetBlock = observer(function OverviewBudgetBlock() {
       )}
 
       {panel === "calendar" && <CalendarPanel days={days} onAdd={addHoliday} onRemove={removeHoliday} />}
+
+      {effortGapOpen && (
+        <Suspense fallback={null}>
+          <EffortGapModal isOpen onClose={() => setEffortGapOpen(false)} onDone={() => void load(displayCcy)} />
+        </Suspense>
+      )}
 
       {/* The per-discipline pills that used to sit here are gone: SpendAnalysis
           draws the same numbers as a sorted chart at the top of the page, which

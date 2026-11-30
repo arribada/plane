@@ -145,7 +145,8 @@ export function SpendCurve({ curve, money }: Props) {
       />
       <p className="mt-1 text-10 text-tertiary">
         Cumulative {curve?.converted ? "≈ " : ""}
-        {currency}: committed is human time plus every expense line; spent is the lines marked paid.
+        {currency}: committed is human time plus every expense line; spent is the lines marked paid plus the work
+        counted as spent above.
         {allocation != null && ` Budget ${money(allocation, currency)}.`}
         {/* Every omission is named. A curve that quietly leaves a third of the
             spend off the chart is worse than one that says which third. */}

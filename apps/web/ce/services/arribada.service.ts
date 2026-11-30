@@ -776,6 +776,9 @@ export class ArribadaService extends APIService {
         | "lifecycle_status"
         | "budget_amount"
         | "budget_currency"
+        // Lead-only, enforced server-side: they decide what the budget says.
+        | "cost_count_unestimated"
+        | "cost_spent_basis"
         | "schedule_from_deliveries"
         // Lead-only, enforced server-side: a member who could unlock the timeline
         // is not looking at a locked timeline.
@@ -1468,8 +1471,71 @@ export class ArribadaService extends APIService {
       .catch(rethrow);
   }
 
+  /** The open work items past their due date: the rows behind the Overview's
+   *  "N open work item(s) are past their due date". Same shape as the undated
+   *  gap, and saved through `setUndatedGap`. */
+  async getOverdueGap(
+    workspaceSlug: string,
+    projectId: string
+  ): Promise<{
+    items: {
+      id: string;
+      name: string;
+      sequence_id: number;
+      start_date: string | null;
+      target_date: string | null;
+      suggested_start: string;
+      suggested_target: string;
+      effort_days: number | null;
+      state?: string | null;
+      days_late?: number | null;
+    }[];
+  }> {
+    return this.get(`/api/arribada/workspaces/${workspaceSlug}/projects/${projectId}/undated-gap/`, {
+      params: { kind: "overdue" },
+    })
+      .then((r) => r?.data)
+      .catch(rethrow);
+  }
+
+  /** Dated work items nobody put an effort on: exactly what the budget names as
+   *  `labour.unestimated`. */
+  async getEffortGap(
+    workspaceSlug: string,
+    projectId: string
+  ): Promise<{
+    items: {
+      id: string;
+      name: string;
+      sequence_id: number;
+      start_date: string;
+      target_date: string;
+      state: string | null;
+      finished: boolean;
+      role: string | null;
+      window_days: number;
+    }[];
+  }> {
+    return this.get(`/api/arribada/workspaces/${workspaceSlug}/projects/${projectId}/effort-gap/`)
+      .then((r) => r?.data)
+      .catch(rethrow);
+  }
+
+  /** {issue id: person-days}. A finished item's figure is written as its actual,
+   *  an open item's as its estimate. `refused` counts estimates the project's
+   *  lead-only setting kept this caller from writing. */
+  async setEffortGap(
+    workspaceSlug: string,
+    projectId: string,
+    efforts: Record<string, number>
+  ): Promise<{ written: number; rejected: number; refused: number }> {
+    return this.post(`/api/arribada/workspaces/${workspaceSlug}/projects/${projectId}/effort-gap/`, { efforts })
+      .then((r) => r?.data)
+      .catch(rethrow);
+  }
+
   /** {issue id: {start_date, target_date}}. `rejected` counts spans that ended
-   *  before they began — refused rather than silently swapped. */
+   *  before they began: refused rather than silently swapped. */
   async setUndatedGap(
     workspaceSlug: string,
     projectId: string,

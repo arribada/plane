@@ -179,6 +179,11 @@ def test_the_span_fallback_does_not_charge_a_bank_holiday(money_project):
     """
     rate(money_project)
     work_item(money_project, "Unestimated")  # Mon-Fri, no IssueEffort
+    # The span is only read when the project asks for it (0048). This test is
+    # about what the span is WORTH once it is, so it asks.
+    ProjectSchedule.objects.update_or_create(
+        project=money_project["project"], defaults={"cost_count_unestimated": True}
+    )
     WorkspaceNonWorkingDay.objects.create(
         workspace=money_project["workspace"], date=date(2026, 8, 5), name="Shutdown"
     )
@@ -375,7 +380,8 @@ def test_the_curve_includes_labour(money_project):
     curve = budget(money_project)["curve"]
     assert curve["points"], "the curve has no points on a project carrying £7,000 of work"
     assert curve["points"][-1]["committed"] == 7000.0
-    # Labour is never `spent`: it is derived from a plan and has no receipt.
+    # OPEN work is not `spent`. Finished work is, under the project's basis:
+    # see test_cost_policy.py::test_the_curve_spends_the_same_labour_the_headline_does.
     assert curve["points"][-1]["spent"] == 0.0
 
 

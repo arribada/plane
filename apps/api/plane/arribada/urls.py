@@ -24,6 +24,7 @@ from .views import (
     ProjectIssueOrderDetailEndpoint,
     ProjectIssueOrdersEndpoint,
     ProjectUndatedGapEndpoint,
+    ProjectEffortGapEndpoint,
     WorkspaceDirectoryEndpoint,
     WorkspaceGithubRepoClaimEndpoint,
     WorkspaceGithubTriageArchiveEndpoint,
@@ -197,6 +198,11 @@ urlpatterns = [
         "workspaces/<str:slug>/projects/<uuid:project_id>/undated-gap/",
         ProjectUndatedGapEndpoint.as_view(),
         name="arribada-project-undated-gap",
+    ),
+    path(
+        "workspaces/<str:slug>/projects/<uuid:project_id>/effort-gap/",
+        ProjectEffortGapEndpoint.as_view(),
+        name="arribada-project-effort-gap",
     ),
     path(
         "workspaces/<str:slug>/projects/<uuid:project_id>/issues/<uuid:issue_id>/checklist/",

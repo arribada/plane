@@ -134,10 +134,23 @@ def test_a_part_time_task_is_charged_for_the_work_and_not_for_the_week(wizard):
     assert payload["labour"]["from_span"] == 0
 
 
-def test_a_task_with_no_estimate_still_falls_back_to_its_span(wizard):
-    """The fallback is right where there is nothing better — an item nobody has
-    estimated. What was wrong was reaching it for every item in the plan."""
+def test_a_task_with_no_estimate_is_costed_from_its_span_only_when_the_project_asks(wizard):
+    """An item nobody has estimated is named, and left out of the total, until
+    the project turns the span reading on (0048). Then it is its whole window.
+    What was wrong before was reaching the span for every item in the plan; what
+    was still wrong after that was reaching it without being asked."""
+    from plane.arribada.models import ProjectSchedule
+
     apply_plan(wizard, [{**PART_TIME_TASK, "name": "Unestimated", "key": "fw.x", "days": 0}])
+
+    payload = budget(wizard)
+    assert payload["labour"]["from_span"] == 0
+    assert payload["labour"]["totals"] == []
+    assert payload["labour"]["unestimated"]["items"] == 1
+
+    ProjectSchedule.objects.update_or_create(
+        project=wizard["project"], defaults={"cost_count_unestimated": True}
+    )
     payload = budget(wizard)
     assert payload["labour"]["from_span"] == 1
     assert payload["labour"]["totals"] == [{"currency": "GBP", "amount": 3500.0}]

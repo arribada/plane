@@ -74,7 +74,7 @@ from .scheduling import (
     slack_for_issues,
     weekdays_between,
 )
-from .serializers import MONEY_FIELDS, ProjectScheduleSerializer
+from .serializers import COST_POLICY_FIELDS, MONEY_FIELDS, ProjectScheduleSerializer
 
 VIEWER_ROLES = [ROLE.ADMIN, ROLE.MEMBER, ROLE.GUEST]
 
@@ -3222,6 +3222,32 @@ class ProjectScheduleEndpoint(BaseAPIView):
                         {"budget_amount": "That is larger than a budget this can hold."},
                         status=status.HTTP_400_BAD_REQUEST,
                     )
+        # How labour is costed. The lead's, like the allocation it is read against:
+        # one switch here moves the committed total on the Finance page and in the
+        # funder report, so a member who could flip it could make an overrun
+        # disappear. Validated before anything is written, like the money above.
+        policy = {}
+        if set(COST_POLICY_FIELDS) & set(payload.keys()):
+            denied = _lead_guard(request, project_id)
+            if denied:
+                return denied
+            if "cost_count_unestimated" in payload:
+                raw_flag = payload.get("cost_count_unestimated")
+                if not isinstance(raw_flag, bool):
+                    return Response(
+                        {"cost_count_unestimated": "Must be true or false."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                policy["cost_count_unestimated"] = raw_flag
+            if "cost_spent_basis" in payload:
+                raw_basis = str(payload.get("cost_spent_basis") or "").strip().lower()
+                if raw_basis not in dict(ProjectSchedule.COST_SPENT_BASIS_CHOICES):
+                    return Response(
+                        {"cost_spent_basis": "Must be 'finished' or 'recorded'."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                policy["cost_spent_basis"] = raw_basis
+
         currency = None
         if "budget_currency" in payload:
             # Nothing validated this before, because no UI had ever sent it. A typo
@@ -3312,6 +3338,10 @@ class ProjectScheduleEndpoint(BaseAPIView):
                         money.append("budget_amount")
                 schedule.budget_currency = currency
             schedule.save(update_fields=[*money, "updated_at"])
+        if policy:
+            for field, value in policy.items():
+                setattr(schedule, field, value)
+            schedule.save(update_fields=[*policy, "updated_at"])
         # Re-serialized rather than returned from `serializer.data`, which was
         # rendered before the money columns were written and would answer the
         # caller with the allocation they just replaced.
@@ -6716,7 +6746,16 @@ def _expense_lead_time(value):
     return days, None
 
 
-def _spend_curve(labour_by_day, expenses, allocation, currency, eur_gbp, start_date, target_date):
+def _spend_curve(
+    labour_by_day,
+    expenses,
+    allocation,
+    currency,
+    eur_gbp,
+    start_date,
+    target_date,
+    labour_spent_by_day=None,
+):
     """Cumulative committed and spent, against the allocation, over the project's span.
 
     Computed here rather than in the chart component, because every one of the three
@@ -6740,9 +6779,11 @@ def _spend_curve(labour_by_day, expenses, allocation, currency, eur_gbp, start_d
     exists has to appear somewhere; a reader can be told the window is wrong, but not
     shown a total that quietly excludes it.
 
-    `committed` is labour plus every expense line; `spent` is only the lines somebody
-    has marked as paid. Labour is never `spent`: it is derived from a plan and there
-    is no receipt behind it.
+    `committed` is labour plus every expense line. `spent` is the expense lines
+    somebody has marked as paid, plus the labour in `labour_spent_by_day`: the share
+    of `labour_by_day` the project counts as spent (recorded actuals, and finished
+    work when its basis says so). The caller decides that share; a caller that
+    passes none gets the old reading, where no labour is ever spent.
     """
     by_day = {}
 
@@ -6754,6 +6795,11 @@ def _spend_curve(labour_by_day, expenses, allocation, currency, eur_gbp, start_d
 
     for day, amount in labour_by_day.items():
         add(day, amount, spent=False)
+    # Already inside `committed` through the loop above, so this adds to `spent`
+    # only. `setdefault` rather than a lookup: a day the caller names here and not
+    # there would otherwise vanish, and money that exists has to appear somewhere.
+    for day, amount in (labour_spent_by_day or {}).items():
+        by_day.setdefault(day, {"committed": 0.0, "spent": 0.0})["spent"] += amount
 
     undated = 0
     unconvertible = set()
@@ -6823,7 +6869,79 @@ def _spend_curve(labour_by_day, expenses, allocation, currency, eur_gbp, start_d
     }
 
 
-def _budget_display(wanted, settings, allocated, allocation_currency, labour_totals, expenses):
+def _cost_breakdown(labour_buckets, expenses, currency, eur_gbp, spent_basis):
+    """Spent, still to come, and finished work nobody confirmed, in one currency.
+
+    The committed total answers "what will this project cost". It cannot answer
+    "how much of that has already gone", and reading the first as the second is
+    how a project that has spent a third of its money looks fully committed on
+    day one. Same figures, cut by how much is known about each:
+
+    * `spent` is money that has left: expense lines marked as paid, and labour
+      that counts as spent under the project's basis (see
+      `ProjectSchedule.cost_spent_basis`).
+    * `unconfirmed` is finished work with no recorded actual, valued at its
+      estimate. Zero when the basis is "finished", because that basis counts it
+      as spent; its own line when the basis is "recorded".
+    * `to_come` is open work and expense lines still only budgeted.
+
+    The three sum to `total`. A currency the EUR/GBP pair cannot reach is left
+    out, exactly as it is left out of `committed`, which names it.
+    """
+
+    def labour_sum(name):
+        total = 0.0
+        for row in (labour_buckets.get(name) or {}).get("totals", []):
+            value = _convert_money(row["amount"], row["currency"], currency, eur_gbp)
+            if value is not None:
+                total += value
+        return total
+
+    recorded = labour_sum("recorded")
+    finished = labour_sum("finished")
+    still_open = labour_sum("open")
+    planned = actual = 0.0
+    for row in expenses:
+        value = _convert_money(float(row.total), row.currency, currency, eur_gbp)
+        if value is None:
+            continue
+        if row.planned:
+            planned += value
+        else:
+            actual += value
+
+    by_recorded_only = spent_basis == ProjectSchedule.COST_SPENT_RECORDED
+    labour_spent = recorded if by_recorded_only else recorded + finished
+    unconfirmed = finished if by_recorded_only else 0.0
+    return {
+        "currency": currency,
+        "spent_basis": ProjectSchedule.COST_SPENT_RECORDED
+        if by_recorded_only
+        else ProjectSchedule.COST_SPENT_FINISHED,
+        # The three labour figures as they are, whatever the basis does with them.
+        "labour_recorded": round(recorded, 2),
+        "labour_finished": round(finished, 2),
+        "labour_open": round(still_open, 2),
+        "expenses_actual": round(actual, 2),
+        "expenses_planned": round(planned, 2),
+        "labour_spent": round(labour_spent, 2),
+        "spent": round(labour_spent + actual, 2),
+        "unconfirmed": round(unconfirmed, 2),
+        "to_come": round(still_open + planned, 2),
+        "total": round(recorded + finished + still_open + planned + actual, 2),
+    }
+
+
+def _budget_display(
+    wanted,
+    settings,
+    allocated,
+    allocation_currency,
+    labour_totals,
+    expenses,
+    labour_buckets=None,
+    spent_basis=None,
+):
     """One currency's worth of the same figures, marked as an approximation.
 
     A sibling of `allocation`/`labour`/`expenses`, never a replacement for them:
@@ -6904,6 +7022,11 @@ def _budget_display(wanted, settings, allocated, allocation_currency, labour_tot
         # Currencies this pair cannot reach. Left out of every total above and
         # named here, exactly as they are left out of `allocation.committed`.
         "unconvertible": sorted(unconvertible),
+        # The same cut `allocation.breakdown` makes, in THIS currency. Absent for
+        # a caller that passed no buckets, which is only the pure tests.
+        "breakdown": None
+        if labour_buckets is None
+        else _cost_breakdown(labour_buckets, expenses, currency, rate, spent_basis),
     }
 
 
@@ -6937,77 +7060,184 @@ class ProjectBudgetEndpoint(BaseAPIView):
         #
         # `_costed_issues`, not `Issue.issue_objects`: archiving a finished item must
         # not un-spend the money it cost. See the helper.
+        # THE POLICY THIS PROJECT IS COSTED UNDER. Read first: it decides which rows
+        # are money at all. See the two columns on ProjectSchedule.
+        schedule_row = ProjectSchedule.objects.filter(project_id=project_id).first()
+        count_unestimated = bool(schedule_row and schedule_row.cost_count_unestimated)
+        spent_basis = (
+            schedule_row.cost_spent_basis if schedule_row else None
+        ) or ProjectSchedule.COST_SPENT_FINISHED
+
+        # Effort, not the calendar window. "Post the parcel some time this week"
+        # occupies five working days and costs about an hour, and charging the
+        # span put five person-days of somebody's rate against it.
+        #
+        # BOTH numbers are kept, not collapsed into one. The estimate is the plan
+        # and the actual is the work, and the difference between a task that is
+        # still to come and one that has been paid for is exactly which of the two
+        # is speaking.
+        effort = {
+            str(e.issue_id): (float(e.days), None if e.actual_days is None else float(e.actual_days))
+            for e in IssueEffort.objects.filter(issue__project_id=project_id).only(
+                "issue_id", "days", "actual_days"
+            )
+        }
+        # Dated items, as before, PLUS any item somebody put a figure on. The
+        # second half is new: a quick job finished without ever being given dates
+        # and then recorded as "took a day" is a day that was paid for, and the
+        # dated-only filter left it out of the project's cost for good.
         rows = list(
             _costed_issues(project_id)
             .filter(workspace__slug=slug)
-            .filter(start_date__isnull=False, target_date__isnull=False)
             .exclude(id__in=supplied)
-            .values("id", "start_date", "target_date")
+            .filter(
+                Q(start_date__isnull=False, target_date__isnull=False)
+                | Q(id__in=IssueEffort.objects.filter(issue__project_id=project_id).values("issue_id"))
+            )
+            .values("id", "start_date", "target_date", "state__group", "completed_at")
         )
         roles = {
             str(r.issue_id): r.role
             for r in IssueRole.objects.filter(issue__project_id=project_id).only("issue_id", "role")
         }
-        # Effort, not the calendar window. "Post the parcel some time this week"
-        # occupies five working days and costs about an hour, and charging the
-        # span put five person-days of somebody's rate against it. The span is
-        # only a fallback, for items nobody has estimated — there it is the best
-        # guess available, and the panel says which is which.
-        effort = {
-            str(e.issue_id): (e.actual_days if e.actual_days is not None else e.days)
-            for e in IssueEffort.objects.filter(issue__project_id=project_id).only(
-                "issue_id", "days", "actual_days"
-            )
-        }
-        # The days nobody works, for the span fallback below.
+        # The days nobody works, for the span reading below.
         #
         # `_working_days_between` takes an optional holiday set and every caller here
-        # omitted it while the capacity reading passed one — so the same two dates
+        # omitted it while the capacity reading passed one, so the same two dates
         # were worth eight days of somebody's rate on the Finance page and seven on
         # the capacity bar, and neither screen said which. A bank holiday is not a
         # person-day whichever screen is asking.
         #
         # The workspace's own closures plus the default country's statutory days, not
-        # a person's: the fallback exists precisely for items nobody has estimated,
-        # and those have no owner to take a calendar from. Computed once over the span
-        # of every dated item rather than per task.
+        # a person's: the span is only read for items nobody has estimated, and those
+        # have no owner to take a calendar from. Computed once over the span of every
+        # dated item rather than per task.
+        dated_rows = [r for r in rows if r["start_date"] and r["target_date"]]
         holidays = frozenset()
-        if rows:
+        if dated_rows:
             holidays = _holidays_for(
                 slug,
                 DEFAULT_COUNTRY,
-                min(r["start_date"] for r in rows),
-                max(r["target_date"] for r in rows),
+                min(r["start_date"] for r in dated_rows),
+                max(r["target_date"] for r in dated_rows),
             )
 
+        # Every costed PART. One work item is usually one part; an open item with
+        # some days already recorded is two (what was spent, and what is left of
+        # the estimate). Feeds the total and every timeline below, so they are
+        # sums over the same rows by construction.
         tasks = []
-        from_effort = 0
+        # The same parts, by how much is known about them:
+        #   recorded  days somebody typed as actually spent
+        #   finished  completed work nobody confirmed; valued at its estimate
+        #   open      still to come
+        buckets = {"recorded": [], "finished": [], "open": []}
+        # Dated items nobody put an effort on. Costed from their window only when
+        # the project asked for that; named either way.
+        unestimated = []
+        from_effort = from_span = 0
+        cancelled_dropped = 0
+        undated_left_out = 0
+
+        def add_part(row, role, ends, bucket, days):
+            task = {
+                # Carried so the per-sprint breakdown below can place this task's
+                # cost. `_labour_cost` takes only `role` and `days`.
+                "id": row["id"],
+                "role": role,
+                "days": float(days),
+                # The month this work lands in, so the timeline costs the SAME
+                # days the total does.
+                "ends": ends,
+                "bucket": bucket,
+            }
+            tasks.append(task)
+            buckets[bucket].append(task)
+
         for r in rows:
-            recorded = effort.get(str(r["id"]))
-            if recorded is not None:
-                from_effort += 1
-            tasks.append(
-                {
-                    # Carried so the per-sprint breakdown below can place this
-                    # task's cost. Nothing else reads it — `_labour_cost` takes
-                    # only `role` and `days`.
-                    "id": r["id"],
-                    "role": roles.get(str(r["id"])),
-                    "days": float(recorded)
-                    if recorded is not None
-                    else _working_days_between(r["start_date"], r["target_date"], holidays),
-                    # The month this work lands in. Carried on the task so the
-                    # timeline below costs the SAME days the total does — it used
-                    # to re-derive them from the calendar span, which billed a task
-                    # with a recorded effort one way in the total and another on
-                    # the curve.
-                    "ends": r["target_date"],
-                }
-            )
+            key = str(r["id"])
+            group = r["state__group"]
+            est, act = effort.get(key, (None, None))
+            # Where this lands in time. The target date when there is one (as
+            # before); for a finished item that never had one, the day it was
+            # completed. An item with neither cannot be placed on a timeline, and
+            # one figure that is in the total but on no chart is how two screens
+            # stop agreeing, so it is left out of both and counted.
+            ends = r["target_date"]
+            if ends is None and r["completed_at"]:
+                ends = timezone.localtime(r["completed_at"]).date()
+            role = roles.get(key)
+
+            if group == "cancelled":
+                # Work nobody is going to do costs nothing, whatever its window
+                # says. It used to be charged in full: a three-month item cancelled
+                # on day two stayed in the committed total as sixty-five days.
+                # What WAS spent on it before it was cancelled is still money, and
+                # that is the recorded actual when somebody gave one.
+                if act is None:
+                    cancelled_dropped += 1
+                elif ends is None:
+                    undated_left_out += 1
+                else:
+                    add_part(r, role, ends, "recorded", act)
+                    from_effort += 1
+                continue
+
+            finished = group == "completed"
+            if est is None and act is None:
+                # No figure at all, so the queryset admitted this row on its dates.
+                span = _working_days_between(r["start_date"], r["target_date"], holidays)
+                unestimated.append({"id": r["id"], "role": role, "days": span, "finished": finished})
+                if count_unestimated:
+                    add_part(r, role, ends, "finished" if finished else "open", span)
+                    from_span += 1
+                continue
+            if ends is None:
+                undated_left_out += 1
+                continue
+            from_effort += 1
+            if act is not None:
+                add_part(r, role, ends, "recorded", act)
+                # Still open with days already on it: what is left of the estimate
+                # is still to come. A finished item keeps only its actual, which is
+                # the whole point: planned for a week, done in a day, costs a day.
+                if not finished and est is not None and est > act:
+                    add_part(r, role, ends, "open", est - act)
+            else:
+                add_part(r, role, ends, "finished" if finished else "open", est)
+
         rate_map = _rate_map(slug)
         labour = _labour_cost(tasks, rate_map)
         labour["from_effort"] = from_effort
-        labour["from_span"] = len(tasks) - from_effort
+        labour["from_span"] = from_span
+        # The three degrees of certainty, each costed by the same function as the
+        # total so they cannot disagree with it about a rate or a rounding.
+        labour["buckets"] = {}
+        for name, parts in buckets.items():
+            costed = _labour_cost(parts, rate_map)
+            labour["buckets"][name] = {
+                "items": len({str(t["id"]) for t in parts}),
+                "days": round(sum(t["days"] for t in parts), 2),
+                "totals": costed["totals"],
+            }
+        # A stated omission rather than a silent one. `counted` says whether the
+        # figures above include these; `totals` is what they are worth if the whole
+        # window were worked, which is the number a lead needs to decide whether to
+        # go and record the real one.
+        would_cost = _labour_cost(unestimated, rate_map)
+        labour["unestimated"] = {
+            "items": len(unestimated),
+            "finished": sum(1 for u in unestimated if u["finished"]),
+            "open": sum(1 for u in unestimated if not u["finished"]),
+            "days": round(sum(u["days"] for u in unestimated), 2),
+            "totals": would_cost["totals"],
+            "counted": count_unestimated,
+        }
+        # Cancelled items with nothing recorded against them: not money.
+        labour["cancelled_items"] = cancelled_dropped
+        # Items carrying an effort but no date to place them on. Left out of every
+        # figure here; dating them brings them in.
+        labour["undated_with_effort"] = undated_left_out
         # A stated omission rather than a silent one. A panel that simply showed a
         # smaller number would look like the estimate had shrunk; this says which
         # items are not in it and why, which is the only way a reader can tell
@@ -7017,7 +7247,7 @@ class ProjectBudgetEndpoint(BaseAPIView):
         # Read before the expense loop below, which needs the allocation's
         # currency to bucket a composition chart in. Nothing here depends on the
         # expenses, so the move is only a reordering.
-        schedule_row = ProjectSchedule.objects.filter(project_id=project_id).first()
+        # `schedule_row` was read at the top, with the costing policy.
         allocated = float(schedule_row.budget_amount) if schedule_row and schedule_row.budget_amount is not None else None
         allocation_currency = (schedule_row.budget_currency if schedule_row else None) or "EUR"
         currency_settings = _currency_settings(slug)
@@ -7149,6 +7379,16 @@ class ProjectBudgetEndpoint(BaseAPIView):
         # same loop, from the same converted amounts, for the reason stated above:
         # two passes over one set of tasks is how a chart and a total stop agreeing.
         labour_by_day = {}
+        # The share of it that counts as SPENT under this project's basis: recorded
+        # actuals always, finished-but-unconfirmed work when the basis is
+        # "finished". The curve's spent series reads this, so the line and the
+        # headline figure are the same sum.
+        labour_spent_by_day = {}
+        spent_buckets = (
+            {"recorded"}
+            if spent_basis == ProjectSchedule.COST_SPENT_RECORDED
+            else {"recorded", "finished"}
+        )
         labour_unconvertible = set()
         # Which sprint each work item sits in. Read from the join table directly —
         # `CycleIssue.objects` already drops soft-deleted rows — because this map
@@ -7178,6 +7418,8 @@ class ProjectBudgetEndpoint(BaseAPIView):
             key = f"{task['ends'].year}-{task['ends'].month:02d}"
             labour_by_month[key] = labour_by_month.get(key, 0.0) + value
             labour_by_day[task["ends"]] = labour_by_day.get(task["ends"], 0.0) + value
+            if task["bucket"] in spent_buckets:
+                labour_spent_by_day[task["ends"]] = labour_spent_by_day.get(task["ends"], 0.0) + value
             # `None` is a real bucket here, not a miss: work in no sprint is the
             # figure a sprint view exists to expose.
             cycle_key = cycle_of_issue.get(task["id"])
@@ -7251,6 +7493,8 @@ class ProjectBudgetEndpoint(BaseAPIView):
             allocation_currency,
             labour["totals"],
             expenses,
+            labour_buckets=labour["buckets"],
+            spent_basis=spent_basis,
         )
 
         by_cycle = _cost_by_cycle(
@@ -7276,6 +7520,13 @@ class ProjectBudgetEndpoint(BaseAPIView):
                 # is the screen where deliveries are recorded, so it is where the
                 # question "should the plan care about this date" is asked.
                 "schedule_from_deliveries": bool(schedule_row and schedule_row.schedule_from_deliveries),
+                # How this project is costed, so the screen can show the switches
+                # in the state the figures were computed under. Changed through
+                # the schedule PATCH, by the lead.
+                "cost_policy": {
+                    "count_unestimated": count_unestimated,
+                    "spent_basis": spent_basis,
+                },
                 "allocation": {
                     "amount": allocated,
                     "currency": allocation_currency,
@@ -7314,6 +7565,13 @@ class ProjectBudgetEndpoint(BaseAPIView):
                     # currency and the total is exact — marking that would train
                     # people to ignore the mark.
                     "converted": converted_any,
+                    # Spent, still to come, and finished work nobody confirmed, in
+                    # the currency `committed` is in. Its `total` is `committed`
+                    # reached by another road (bucket by bucket), so the two agree
+                    # to the cent or one of them is wrong.
+                    "breakdown": _cost_breakdown(
+                        labour["buckets"], expenses, basis_currency, eur_gbp, spent_basis
+                    ),
                 },
                 # Cumulative committed and spent against the allocation. Computed
                 # here rather than in the chart because it has to convert across
@@ -7331,6 +7589,7 @@ class ProjectBudgetEndpoint(BaseAPIView):
                     eur_gbp,
                     schedule_row.start_date if schedule_row else None,
                     schedule_row.target_date if schedule_row else None,
+                    labour_spent_by_day=labour_spent_by_day,
                 ),
                 "rhythm": _spend_rhythm(
                     expense_by_month,
@@ -10811,20 +11070,32 @@ class ProjectUndatedGapEndpoint(BaseAPIView):
         if not _visible_projects(request, slug).filter(id=project_id).exists():
             return Response({"error": "Project not found"}, status=status.HTTP_404_NOT_FOUND)
 
-        rows = list(
-            Issue.issue_objects.filter(project_id=project_id)
-            .exclude(state__group__in=["completed", "cancelled"])
-            .filter(Q(start_date__isnull=True) | Q(target_date__isnull=True))
-            .values("id", "name", "sequence_id", "start_date", "target_date")
-            .order_by("sequence_id")
+        today = timezone.localdate()
+        # `?kind=overdue`: the open items past their due date, in the same shape,
+        # so the warning that counts them can hand back the rows behind the
+        # number. The SAME predicate the Overview counts with (`target_date <
+        # today` and still open), or the modal and the warning would disagree
+        # about how many there are.
+        overdue = (request.query_params.get("kind") or "").strip().lower() == "overdue"
+        open_items = Issue.issue_objects.filter(project_id=project_id).exclude(
+            state__group__in=["completed", "cancelled"]
         )
+        if overdue:
+            picked = open_items.filter(target_date__lt=today).order_by("target_date", "sequence_id")
+        else:
+            picked = open_items.filter(
+                Q(start_date__isnull=True) | Q(target_date__isnull=True)
+            ).order_by("sequence_id")
+        rows = list(picked.values("id", "name", "sequence_id", "start_date", "target_date", "state__name"))
         effort = dict(IssueEffort.objects.filter(issue__project_id=project_id).values_list("issue_id", "days"))
         schedule = ProjectSchedule.objects.filter(project_id=project_id).first()
-        default_start = (schedule.start_date if schedule else None) or timezone.localdate()
+        default_start = (schedule.start_date if schedule else None) or today
 
         items = []
         for r in rows:
-            start = r["start_date"] or default_start
+            # An overdue item with no start is a one-day item on its due date:
+            # suggesting the project's start would stretch it back over months.
+            start = r["start_date"] or (r["target_date"] if overdue else default_start)
             days = effort.get(r["id"])
             # ceil, not round: half a day of effort still needs a whole day on a
             # calendar, and banker's rounding would send 2.5 down to 2.
@@ -10839,6 +11110,12 @@ class ProjectUndatedGapEndpoint(BaseAPIView):
                     "suggested_start": str(start),
                     "suggested_target": str(r["target_date"] or _add_working_days(start, length)),
                     "effort_days": float(days) if days is not None else None,
+                    "state": r["state__name"],
+                    # Calendar days past due, for the overdue reading. None for an
+                    # item that is not late, so a client cannot print "0 days late".
+                    "days_late": (today - r["target_date"]).days
+                    if r["target_date"] and r["target_date"] < today
+                    else None,
                 }
             )
         return Response({"items": items}, status=status.HTTP_200_OK)
@@ -10884,6 +11161,140 @@ class ProjectUndatedGapEndpoint(BaseAPIView):
             Issue.objects.filter(id=issue_id).update(start_date=start, target_date=target)
             written += 1
         return Response({"written": written, "rejected": rejected}, status=status.HTTP_200_OK)
+
+
+class ProjectEffortGapEndpoint(BaseAPIView):
+    """The dated items nobody has put an effort on, and one call to record them.
+
+    These are exactly the items the budget cannot cost: it knows when they may
+    happen and not how much work they are. It names them (`labour.unestimated`)
+    and, unless the project asked otherwise, leaves them out of the total. A
+    stated gap nobody can close is still a gap, so this is the way to close it:
+    the rows behind that number, answered in one pass.
+
+    One number per row, and the item's state decides what it means:
+
+    * a FINISHED item is asked what it actually took, and the answer is written
+      as its actual (which also becomes its estimate when it never had one, the
+      same rule the finished-task prompt follows);
+    * an OPEN item is asked how big it is, and the answer is its estimate.
+
+    The estimate is the plan, so it goes behind `_plan_guard` like every other
+    way of changing one. The actual is the person who did the work reporting a
+    fact, and is not refused: on a project with lead-only edits a member can
+    still confirm what finished work took, and their estimates are counted as
+    refused rather than dropped in silence.
+    """
+
+    @staticmethod
+    def _rows(slug, project_id):
+        # THE SAME POPULATION `ProjectBudgetEndpoint` calls unestimated: costed
+        # (so archived items stay, triage and drafts do not), not supplied by a
+        # third party, not cancelled, both dates, and no effort row at all. A
+        # test holds the two counts together.
+        return (
+            _costed_issues(project_id)
+            .filter(workspace__slug=slug)
+            .exclude(id__in=_supplied_issue_ids(project_ids=[project_id]))
+            .exclude(state__group="cancelled")
+            .filter(start_date__isnull=False, target_date__isnull=False)
+            .exclude(id__in=IssueEffort.objects.filter(issue__project_id=project_id).values("issue_id"))
+        )
+
+    @allow_permission(allowed_roles=VIEWER_ROLES, level="PROJECT")
+    def get(self, request, slug, project_id):
+        if not _visible_projects(request, slug).filter(id=project_id).exists():
+            return Response({"error": "Project not found"}, status=status.HTTP_404_NOT_FOUND)
+
+        rows = list(
+            self._rows(slug, project_id)
+            .values("id", "name", "sequence_id", "start_date", "target_date", "state__group", "state__name")
+            .order_by("target_date", "sequence_id")
+        )
+        roles = dict(IssueRole.objects.filter(issue__project_id=project_id).values_list("issue_id", "role"))
+        holidays = frozenset()
+        if rows:
+            holidays = _holidays_for(
+                slug,
+                DEFAULT_COUNTRY,
+                min(r["start_date"] for r in rows),
+                max(r["target_date"] for r in rows),
+            )
+        return Response(
+            {
+                "items": [
+                    {
+                        "id": str(r["id"]),
+                        "name": r["name"],
+                        "sequence_id": r["sequence_id"],
+                        "start_date": str(r["start_date"]),
+                        "target_date": str(r["target_date"]),
+                        "state": r["state__name"],
+                        "finished": r["state__group"] == "completed",
+                        "role": roles.get(r["id"]),
+                        # What the budget charges for this row when the project
+                        # counts unestimated items. Shown beside the box so the
+                        # reader sees what their answer replaces.
+                        "window_days": _working_days_between(r["start_date"], r["target_date"], holidays),
+                    }
+                    for r in rows
+                ]
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    @allow_permission(allowed_roles=MONEY_ROLES, level="PROJECT")
+    def post(self, request, slug, project_id):
+        if not _visible_projects(request, slug).filter(id=project_id).exists():
+            return Response({"error": "Project not found"}, status=status.HTTP_404_NOT_FOUND)
+        efforts = request.data.get("efforts") or {}
+        if not isinstance(efforts, dict):
+            return Response({"error": "efforts must be an object"}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Only rows still in the gap. An item somebody estimated since the list
+        # was loaded is skipped rather than overwritten: this tool fills holes, it
+        # does not replace answers.
+        states = {
+            str(r["id"]): r["state__group"]
+            for r in self._rows(slug, project_id)
+            .filter(id__in=_uuid_keys(efforts))
+            .values("id", "state__group")
+        }
+        # Asked once, and only if an estimate is actually in the payload. Held as a
+        # plain boolean: the guard answers with a Response or None, and the truth
+        # value of a Response is not something to build a permission on.
+        plan_allowed = None
+        written = rejected = refused = 0
+        for issue_id, raw in efforts.items():
+            group = states.get(str(issue_id))
+            if group is None:
+                continue
+            try:
+                days = round(float(raw), 1)
+            except (TypeError, ValueError):
+                rejected += 1
+                continue
+            # The same bounds as IssueEffortEndpoint, so a figure refused there
+            # cannot be written here.
+            if not 0 < days <= 999:
+                rejected += 1
+                continue
+            if group == "completed":
+                IssueEffort.objects.create(
+                    issue_id=issue_id, days=days, actual_days=days, updated_by=request.user
+                )
+            else:
+                if plan_allowed is None:
+                    plan_allowed = _plan_guard(request, project_id) is None
+                if not plan_allowed:
+                    refused += 1
+                    continue
+                IssueEffort.objects.create(issue_id=issue_id, days=days, updated_by=request.user)
+            written += 1
+        return Response(
+            {"written": written, "rejected": rejected, "refused": refused},
+            status=status.HTTP_200_OK,
+        )
 
 
 class ProjectDisciplineGapEndpoint(BaseAPIView):

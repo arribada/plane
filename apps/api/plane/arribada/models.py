@@ -141,6 +141,46 @@ class ProjectSchedule(models.Model):
     # day this ships, and somebody has to turn it on project by project.
     external_edits = models.BooleanField(default=False)
 
+    # --- how this project's labour is costed -------------------------------
+    #
+    # Two answers a budget cannot give without being told, kept per project and
+    # on the row the allocation already lives on, so the Finance page, the
+    # Overview and the funder report all read ONE policy. A per-reader toggle
+    # would let two people quote two totals for the same project on the same day.
+
+    # Whether a dated work item nobody has put an effort on is costed from its
+    # calendar window.
+    #
+    # Off by default. The window is when the work may happen, not how much of it
+    # there is: "validate the server, January to June" is a six-month window and
+    # nobody spent 125 working days on it. With the fallback on, Rewild Cyprus
+    # carried about 1,290 person-days for work whose items with a recorded figure
+    # ran at a day or two each, and the allocation read as overrun on a project
+    # that was not. Off, those items are left out of every total AND named, with
+    # what they would cost if the whole window were worked, so the gap is a
+    # stated one and somebody can close it by recording the effort.
+    cost_count_unestimated = models.BooleanField(default=False)
+
+    # What counts as money already spent on people.
+    #
+    #   finished: every completed item, at its recorded actual when there is one
+    #             and at its estimate otherwise. The reading a project manager
+    #             wants: the work is done, so it has been paid for.
+    #   recorded: only days somebody typed as actually spent. The reading a
+    #             funder audit wants: nothing is "spent" on an assumption.
+    #
+    # The total is the same either way. This only moves finished-but-unconfirmed
+    # work between "spent" and a line of its own.
+    COST_SPENT_FINISHED = "finished"
+    COST_SPENT_RECORDED = "recorded"
+    COST_SPENT_BASIS_CHOICES = [
+        (COST_SPENT_FINISHED, "Finished work"),
+        (COST_SPENT_RECORDED, "Recorded actuals only"),
+    ]
+    cost_spent_basis = models.CharField(
+        max_length=16, choices=COST_SPENT_BASIS_CHOICES, default=COST_SPENT_FINISHED
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

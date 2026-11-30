@@ -17,6 +17,14 @@ from .models import ProjectSchedule
 # list repeated at each of the three places that has to know it.
 MONEY_FIELDS = ("budget_amount", "budget_currency")
 
+# How the project's labour is costed. Not amounts, so every role may READ them
+# (they explain the figures a reader is shown), but they decide what the budget
+# says, so they are written only by ProjectScheduleEndpoint after the lead
+# question, exactly like the allocation. Read-only here for the same reason
+# MONEY_FIELDS are: the next view that pipes a body through this serializer must
+# not become a second door.
+COST_POLICY_FIELDS = ("cost_count_unestimated", "cost_spent_basis")
+
 
 class ProjectScheduleSerializer(serializers.ModelSerializer):
     class Meta:
@@ -48,6 +56,8 @@ class ProjectScheduleSerializer(serializers.ModelSerializer):
             # Off by default, so a project accepts nothing until its lead says so.
             "external_edits",
             "budget_currency",
+            # How labour is costed: see COST_POLICY_FIELDS above.
+            *COST_POLICY_FIELDS,
             "created_at",
             "updated_at",
         ]
@@ -62,7 +72,14 @@ class ProjectScheduleSerializer(serializers.ModelSerializer):
         # the NEXT view that pipes a request body through this serializer cannot
         # reopen it. The one place that legitimately writes an allocation does so
         # explicitly, after asking the lead question — see ProjectScheduleEndpoint.
-        read_only_fields = ["id", "project", "created_at", "updated_at", *MONEY_FIELDS]
+        read_only_fields = [
+            "id",
+            "project",
+            "created_at",
+            "updated_at",
+            *MONEY_FIELDS,
+            *COST_POLICY_FIELDS,
+        ]
 
     def validate(self, attrs):
         # partial updates must compare against the stored value, not just the payload

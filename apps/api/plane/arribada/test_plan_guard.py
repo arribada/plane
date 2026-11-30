@@ -133,6 +133,15 @@ DAY_TO_DAY = {
         "field, so an empty sweep body is correctly let through. Asserted by "
         "name below with a real date in it"
     ),
+    "ProjectEffortGapEndpoint.post": (
+        "CONDITIONAL ON THE ROWS, not on the caller: a figure for a FINISHED item "
+        "is written as its actual, which is the person who did the work reporting "
+        "a fact; a figure for an OPEN item is its estimate, which is the plan, and "
+        "`_plan_guard` refuses it row by row (counted in `refused`, never dropped "
+        "in silence). So an empty sweep body is correctly let through. Both halves "
+        "are asserted in test_cost_policy.py::"
+        "test_under_lead_only_edits_a_member_confirms_actuals_and_is_refused_estimates"
+    ),
     "GithubSyncNowEndpoint.post": "pulling issues from GitHub into the inbox files nothing",
     "ProjectAiDraftEndpoint.post": "the assistant PROPOSES; applying is guarded",
     "ProjectAiDraftItemEndpoint.post": "proposes",

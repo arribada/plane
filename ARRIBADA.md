@@ -301,6 +301,39 @@ roster lead with no Plane account, or a `project_lead` who has left, leaves the 
 leaderless for that purpose (MARLIN and COMM were in exactly that state, and nobody could
 approve a purchase there).
 
+Rules decided on 2026-11-30 (Geoffrey: "on a une vision super chère et erronée"), migration
+`0048`. Labour is costed from **recorded effort, never from the length of a date window**,
+unless the project asks. Measured on Rewild Cyprus through the connector: the dated items
+came to about 1,290 working days of windows (REWLD-62, "validate the server", is done and runs
+5 Jan to 30 Jun: about 125 days) while the items carrying a real figure ran at a day or two.
+What an item costs now depends on its state:
+
+- **finished**: its recorded actual (`IssueEffort.actual_days`) when there is one, its
+  estimate otherwise. Planned for a week, done in a day, costs a day.
+- **open**: its estimate. With days already recorded on it, those are spent and
+  `max(estimate - actual, 0)` is still to come (it used to cost only the actual, so logging
+  progress made the project cheaper).
+- **cancelled**: only the recorded actual. With none it is not money (it used to be charged
+  in full) and is counted in `labour.cancelled_items`.
+- **no effort at all, both dates set**: named in `labour.unestimated` (count, days, and what
+  the windows would be worth) and left out, unless `ProjectSchedule.cost_count_unestimated`
+  is on, in which case it is costed from its window as before.
+- **an effort but no dates**: a finished item lands on `completed_at`; an open one has no day
+  to land on, stays out, and is counted in `labour.undated_with_effort`.
+
+The committed total is unchanged in meaning (the whole plan) and is now also cut, in
+`allocation.breakdown` and `display.breakdown`, into `spent` / `unconfirmed` / `to_come`.
+`ProjectSchedule.cost_spent_basis` decides where finished-but-unconfirmed work falls:
+`finished` (default) counts it as spent, `recorded` gives it its own line. The total is the
+same under both, and the curve's `spent` series reads the same buckets as the headline. Both
+switches are **per project and lead-only** (`COST_POLICY_FIELDS`, read-only in the serializer,
+written in `ProjectScheduleEndpoint.patch` after `_lead_guard`): a per-reader toggle would let
+the screen and the funder report quote two totals. `ProjectEffortGapEndpoint` (`effort-gap/`)
+lists exactly the `labour.unestimated` population and records one figure per row: an actual
+for a finished item, an estimate for an open one (the estimate goes behind `_plan_guard`, the
+actual does not). `undated-gap/?kind=overdue` hands back the rows behind the overdue warning,
+with the same predicate the Overview counts with.
+
 **Milestones & evidence.** `IssueMilestone` marks an item as a deliverable and carries the
 funder-facing label; `IssueArtifact` records where the proof lives. A milestone used to be
 inferred from a zero-day duration, which was wrong in both directions.

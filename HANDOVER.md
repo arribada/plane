@@ -15,6 +15,59 @@ session can continue without re-deriving anything.
 
 ## Where things stand
 
+> **2026-11-30: written and tested, NOT DEPLOYED. Production still serves `.151`** (the block
+> below). If this paragraph is in a commit, it is committed; it is deployed only when a block
+> above this one names the image ids. It carries **migration `0048`** (two defaulted columns on
+> `arribada_project_schedule`, no `RunPython`), so backend and frontend ship together and the
+> usual pre-deploy dump applies.
+>
+> **What it is (Geoffrey, 2026-11-30, five requests from the Overview of Rewild Cyprus).**
+>
+> - **"What it costs" was mostly date windows.** A dated work item with no recorded effort was
+>   charged every working day between its dates: about 1,290 person-days on REWLD, measured
+>   through the connector (REWLD-62 alone, done, 5 Jan to 30 Jun, about 125 days). Labour is now
+>   costed from recorded effort: a finished item at its actual when there is one, an open item
+>   at its estimate (plus what was already recorded on it), a cancelled item only at its
+>   actual. Items with no effort are named with what their windows would be worth and **left
+>   out by default**; `cost_count_unestimated` puts them back, per project. The total is also
+>   cut into spent / unconfirmed / to come, and `cost_spent_basis` (`finished` | `recorded`)
+>   decides which side finished-but-unconfirmed work falls on. Both switches are the lead's and
+>   are saved on the project, so the screen and the funder report read one policy. The funder
+>   report gains the spent / to come lines and a caveat naming the uncosted items. Rules in
+>   `ARRIBADA.md`, Finance.
+> - **Every labour figure on every project moves on deploy**, downward, by the windows that
+>   were being charged. That is the fix, but a figure already sent to a funder was computed the
+>   old way. A lead who wants the old reading back turns "Costed from their dates" on.
+> - **Record effort** (`effort-gap/`, `effort-gap-modal.tsx`): the rows behind the gap, one
+>   number each, an actual for finished work and an estimate for open work.
+> - **Quick-fix rows open the work item.** A title in the dates / overdue / effort modals opens
+>   the side panel (`gap-peek.tsx`); the modal steps aside, keeps what was typed, and refetches
+>   on return because the panel can re-date or delete the row.
+> - **The overdue warning** opens the rows with their dates in reach (`Review`, saving only the
+>   rows somebody changed) and also offers `Timeline`. It used to link to the whole work-item
+>   list. `undated-gap/?kind=overdue`.
+> - **"This project has no planned start or end date"** has a `Set dates` button
+>   (`project-dates-modal.tsx`), pre-filled from the span the work items cover where the window
+>   is empty. Also offered as `Change dates` when the planned end is in the past.
+> - **The Overview's shortcuts** (Work items, Sprints, Modules, Views, Pages, Timeline) sit
+>   under the header, above Project documentation, instead of at the bottom of the page.
+>
+> Verified: backend **1000 collected** with the workflow's command; full run 999 passed and 1
+> failed, the plan-guard sweep correctly refusing the undeclared `effort-gap` write, which is
+> now declared in `DAY_TO_DAY` with its reason (that file re-run: 31 of 31). The 19 new tests
+> were mutation-checked: breaking three costing rules on purpose failed exactly the five tests
+> that name them. `makemigrations arribada --check`: no changes. Web **911 collected, 911
+> passed** (875 before) under America/Los_Angeles; the overview folder 120 of 120 under
+> Pacific/Auckland from PowerShell; `tsc --noEmit` exit 0; oxlint clean on the 20 touched
+> files. Floors re-measured, not incremented (911 / 1000). Docker Desktop would not start on the
+> author machine, so the backend ran in a throwaway WSL venv against a rootless Postgres
+> (`pgserver`), with `psycopg-binary` in place of `psycopg-c`: not the shipped image.
+>
+> **Nobody has opened any of this in a browser.** Most worth a real mouse: a title click in the
+> dates modal (does the panel open above the page and the modal come back), deleting an item
+> from that panel, the two cost switches as a lead and as a member, and the "Record effort"
+> pass on REWLD followed by a look at the total.
+
 > **2026-11-15, measured on the running system: backend `.151`, frontend `.151`.**
 >
 > |                                    | Image                                                 | Id             | Commit       |

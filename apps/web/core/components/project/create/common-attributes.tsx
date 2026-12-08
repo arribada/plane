@@ -19,6 +19,8 @@ import { cn, projectIdentifierSanitizer, getTabIndex } from "@plane/utils";
 // helpers
 // plane-web types
 import type { TProject } from "@/plane-web/types/projects";
+// ARRIBADA FIX: the server's name rule
+import { validateProjectName } from "@/plane-web/components/projects/project-name-rule";
 
 type Props = {
   setValue: UseFormSetValue<TProject>;
@@ -69,6 +71,8 @@ function ProjectCommonAttributes(props: Props) {
               value: 255,
               message: t("title_should_be_less_than_255_characters"),
             },
+            // ARRIBADA FIX: the server refuses some characters in a name; say which, before sending
+            validate: (value) => validateProjectName(value, t),
           }}
           render={({ field: { value, onChange } }) => (
             <Input

@@ -348,6 +348,8 @@ export default {
     "Projet créé avec succès. Vous pouvez maintenant commencer à ajouter des éléments de travail.",
   project_name_already_taken: "Le nom du projet est déjà pris.",
   project_identifier_already_taken: "L’identifiant du projet est déjà pris.",
+  project_name_forbidden_characters:
+    "Un nom de projet ne peut pas contenir {characters}. Les lettres, chiffres, espaces, « / » et « – » sont acceptés.",
   project_cover_image_alt: "Image de couverture du projet",
   name_is_required: "Le nom est requis",
   title_should_be_less_than_255_characters: "Le titre doit faire moins de 255 caractères",

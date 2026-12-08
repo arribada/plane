@@ -63,11 +63,12 @@ vi.mock("@/plane-web/services/arribada.service", () => ({
 
 const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
-const draw = () => {
+const draw = (data?: { name: string }) => {
   const handleNextStep = vi.fn();
   render(
     <CreateProjectForm
       workspaceSlug="arribada"
+      data={data}
       onClose={vi.fn()}
       handleNextStep={handleNextStep}
       updateCoverImageStatus={vi.fn(async () => undefined)}
@@ -138,5 +139,23 @@ describe("the extras a new project is given", () => {
 
     await waitFor(() => expect(handleNextStep).toHaveBeenCalled());
     expect(updateSchedule).not.toHaveBeenCalled();
+  });
+});
+
+describe("a name the server refuses", () => {
+  it("is explained, not answered with 'Something went wrong'", async () => {
+    // What the project service throws for a 400: the axios response, body under `data`.
+    createProject.mockRejectedValueOnce({
+      status: 400,
+      data: { name: ["PROJECT_NAME_CANNOT_CONTAIN_SPECIAL_CHARACTERS"] },
+    });
+    const user = userEvent.setup();
+    const { handleNextStep } = draw({ name: "Sea Turtle Tag - GPS" });
+    await user.click(screen.getByRole("button", { name: "Create project" }));
+
+    await waitFor(() => expect(setToast).toHaveBeenCalled());
+    const errors = setToast.mock.calls.map((call) => call[0]).filter((toast) => toast.type === "error");
+    expect(errors.map((toast) => toast.message)).toEqual(["project_name_forbidden_characters"]);
+    expect(handleNextStep).not.toHaveBeenCalled();
   });
 });

@@ -11,11 +11,14 @@ import { useMemo, useState } from "react";
 import { observer } from "mobx-react";
 import { useParams } from "next/navigation";
 import { Copy, Loader2, X } from "lucide-react";
+import { useTranslation } from "@plane/i18n";
 import { cn } from "@plane/utils";
 import { useAppRouter } from "@/hooks/use-app-router";
 import { usePortfolio } from "@/plane-web/hooks/store/use-portfolio";
 import { ArribadaService } from "@/plane-web/services/arribada.service";
+import { OFFLINE_MESSAGE, toApiFailure } from "@/plane-web/services/api-error";
 import { useModalShell } from "@/plane-web/components/common/use-modal-shell";
+import { describeProjectSaveError, validateProjectName } from "@/plane-web/components/projects/project-name-rule";
 
 type Props = { isOpen: boolean; onClose: () => void };
 
@@ -38,6 +41,7 @@ export const CloneProjectModal = observer(function CloneProjectModal(props: Prop
   const { isOpen, onClose } = props;
   const { workspaceSlug } = useParams();
   const router = useAppRouter();
+  const { t } = useTranslation();
   const portfolio = usePortfolio();
   const service = useMemo(() => new ArribadaService(), []);
 
@@ -68,6 +72,11 @@ export const CloneProjectModal = observer(function CloneProjectModal(props: Prop
       setError("Pick a template, a name and an identifier.");
       return;
     }
+    const nameCheck = validateProjectName(name.trim(), t);
+    if (nameCheck !== true) {
+      setError(nameCheck);
+      return;
+    }
     setBusy(true);
     try {
       const res = await service.cloneProject(workspaceSlug.toString(), sourceId, {
@@ -78,12 +87,15 @@ export const CloneProjectModal = observer(function CloneProjectModal(props: Prop
       onClose();
       router.push(`/${workspaceSlug}/projects/${res.project_id}/overview`);
     } catch (e) {
-      const msg =
-        (e as { identifier?: string[]; name?: string[]; error?: string })?.identifier?.[0] ??
-        (e as { name?: string[] })?.name?.[0] ??
-        (e as { error?: string })?.error ??
-        "Clone failed. Check the identifier isn't already taken.";
-      setError(String(msg));
+      // The server's codes (PROJECT_NAME_CANNOT_CONTAIN_SPECIAL_CHARACTERS…) used to be shown as is.
+      const failure = toApiFailure(e);
+      setError(
+        failure.offline
+          ? OFFLINE_MESSAGE
+          : describeProjectSaveError(failure, { name: name.trim() }, t)
+              .map((refusal) => refusal.message)
+              .join(" ")
+      );
     } finally {
       setBusy(false);
     }

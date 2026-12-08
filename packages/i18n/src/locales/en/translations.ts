@@ -173,6 +173,8 @@ export default {
   project_created_successfully_description: "Project created successfully. You can now start adding work items to it.",
   project_name_already_taken: "The project name is already taken.",
   project_identifier_already_taken: "The project identifier is already taken.",
+  project_name_forbidden_characters:
+    "A project name cannot contain {characters}. Letters, numbers, spaces, “/” and “–” are fine.",
   project_cover_image_alt: "Project cover image",
   name_is_required: "Name is required",
   title_should_be_less_than_255_characters: "Title should be less than 255 characters",

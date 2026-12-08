@@ -30,6 +30,7 @@ import { MemberDropdown } from "@/components/dropdowns/member/dropdown";
 import { ArribadaService } from "@/plane-web/services/arribada.service";
 import { PROJECT_LIFECYCLE_STATUSES, type TProjectLifecycleStatus } from "@/plane-web/types/arribada";
 import { ProjectMemberService } from "@/services/project/project-member.service";
+import { describeProjectSaveError } from "../project-name-rule";
 import { ProjectAttributes } from "./attributes";
 import { getProjectFormValues } from "./utils";
 
@@ -190,44 +191,11 @@ export const CreateProjectForm = observer(function CreateProjectForm(props: TCre
         return res;
       })
       .catch((err) => {
-        try {
-          // Handle the new error format where codes are nested in arrays under field names
-          const errorData = err?.data ?? {};
-
-          const nameError = errorData.name?.includes("PROJECT_NAME_ALREADY_EXIST");
-          const identifierError = errorData?.identifier?.includes("PROJECT_IDENTIFIER_ALREADY_EXIST");
-
-          if (nameError || identifierError) {
-            if (nameError) {
-              setToast({
-                type: TOAST_TYPE.ERROR,
-                title: t("toast.error"),
-                message: t("project_name_already_taken"),
-              });
-            }
-
-            if (identifierError) {
-              setToast({
-                type: TOAST_TYPE.ERROR,
-                title: t("toast.error"),
-                message: t("project_identifier_already_taken"),
-              });
-            }
-          } else {
-            setToast({
-              type: TOAST_TYPE.ERROR,
-              title: t("toast.error"),
-              message: t("something_went_wrong"),
-            });
-          }
-        } catch (error) {
-          // Fallback error handling if the error processing fails
-          console.error("Error processing API error:", error);
-          setToast({
-            type: TOAST_TYPE.ERROR,
-            title: t("toast.error"),
-            message: t("something_went_wrong"),
-          });
+        // ARRIBADA: only the two "already taken" codes were known, so a name refused for its
+        // characters read "Something went wrong". Every refusal is said in words, on its field.
+        for (const { field, message } of describeProjectSaveError(err?.data, formData, t)) {
+          if (field) methods.setError(field, { message });
+          setToast({ type: TOAST_TYPE.ERROR, title: t("toast.error"), message });
         }
       });
   };

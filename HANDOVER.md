@@ -15,7 +15,59 @@ session can continue without re-deriving anything.
 
 ## Where things stand
 
-> **2026-11-30: written and tested, NOT DEPLOYED. Production still serves `.151`** (the block
+> **2026-12-08, measured on the running system: backend `.152`, frontend `.152`.**
+>
+> |                                    | Image                                                 | Id             | Commit       |
+> | ---------------------------------- | ----------------------------------------------------- | -------------- | ------------ |
+> | backend (api, worker, beat-worker) | `arribada/plane-backend:v1.3.1-arribada.152`          | `5c56edbac450` | `bac1e3b025` |
+> | frontend                           | `ghcr.io/arribada/plane-frontend:v1.3.1-arribada.152` | `f72a6d175779` | `bac1e3b025` |
+>
+> Ids from `docker inspect` on the CONTAINERS; OCI revision labels match. Frontend from CI run
+> `48053321099` (dispatch, `build_web: true`, all three jobs green), artifact downloaded with the
+> local GitHub credential and `scp`'d. **Migration `0048_project_cost_policy` applied** (migrator:
+> `Applying arribada.0048_project_cost_policy... OK`, 12:03:37 UTC); 0 invalid indexes; the 11
+> existing schedules carry `finished` / `False`. Pre-deploy dump
+> `/opt/backups/archive/plane-db-predeploy-152-2026-12-08_120104.sql.gz` (191 MB, `gzip -t`
+> clean, completion marker present). Rollback: see ROLLBACK.md — **the `.151` code cannot create
+> a schedule while `0048` is applied** (the two columns are NOT NULL with no database default).
+>
+> **What `.152` is:** the cost policy of 2026-11-30 (block below, now live) plus:
+>
+> - **A project name refused for its characters says which** (`4172b0f`). Geoffrey renamed STUG
+>   four times on 2026-12-08 and got "Something went wrong" each time: upstream refuses
+>   `& + , : ; $ ^ } { * = ? @ # | ' < > . ( ) % ! -` in a NAME
+>   (`PROJECT_NAME_CANNOT_CONTAIN_SPECIAL_CHARACTERS`) and the settings form and create modal
+>   knew only the two "already taken" codes. He kept the rule ("ça me va de refuser mais le
+>   message doit être clair"). `ce/components/projects/project-name-rule.ts` refuses in the
+>   field before sending, naming the characters typed, and turns any server refusal into
+>   words; used by settings, create and the template clone (which showed the bare code).
+> - **The wiki is told why a name was refused** (`bac1e3b`): `wiki-projects/ mode=create`
+>   answered every name refusal with 409 `identifier_taken`, which the wiki shows as "Plane
+>   already has a project with the identifier X". Now 400 `invalid_name` whose `error` is the
+>   sentence; the wiki prints it inside "Plane refused the request (...)" with no wiki change.
+>   Proven live (in a rolled-back transaction): 400 with "a Plane project name cannot contain
+>   “-” “(” “)”…", 409 still for a taken identifier, no project written.
+>
+> **Incident during the deploy, fixed:** the platform's v2.0.57 deploy (12:00 UTC, another
+> session) copied `arribada-web-platform/tools/` over the droplet, which put back a
+> `docker-compose.plane.yml` WITHOUT `WIKI_PROJECT_LINK_SECRET` (it had only ever been added on
+> the server, at `.149`). The `.152` recreate at 12:04 therefore started api/worker/beat without
+> it: the wiki's calls answered 503 `not_configured` until 12:14. Restored on the server
+> (backup `docker-compose.plane.yml.pre-wiki-secret-20261208-121146`) and declared in the
+> platform repo (`b59bb384` there, in `x-app-env`), so the next platform deploy keeps it. Live
+> after the fix: the wiki list answers 200 with 53 projects. A names-only scan of `.env.plane`
+> against the api container found no other variable lost.
+>
+> Verified: web **941 passed under both CI zones** (911 before), typecheck clean; backend
+> **1003 passed** locally (1000 before); floors re-measured. The served translation chunk,
+> fetched through the public domain, is byte-identical to the image's and holds the new
+> sentence (absent before, control string present in both). After the deploy: 0 API 5xx,
+> 0 tracebacks, 0 worker errors, beat on its schedule; REWLD's budget through the connector
+> shows the new policy (18 items costed from effort, 0 from windows, 19 unestimated named and
+> left out). **Nobody has opened the new name message in a browser.**
+
+> **2026-11-30: written and tested; DEPLOYED 2026-12-08 as `.152` (block above).** Before that,
+> production still served `.151` (the block
 > below). If this paragraph is in a commit, it is committed; it is deployed only when a block
 > above this one names the image ids. It carries **migration `0048`** (two defaulted columns on
 > `arribada_project_schedule`, no `RunPython`), so backend and frontend ship together and the

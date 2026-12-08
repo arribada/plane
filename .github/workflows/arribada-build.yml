@@ -88,6 +88,11 @@ jobs:
           set -e
           N=$(pnpm --filter web exec vitest list 2>/dev/null | grep -c " > " || true)
           echo "collected $N web tests"
+          # 941 is MEASURED on 2026-12-08 with this exact command, on the tree
+          # carrying the project-name refusal messages (2 new test files and one
+          # extended, 30 tests). 941 collected, 941 passed under both zones of the
+          # loop below, run from PowerShell so TZ reached the workers.
+          #
           # 911 is MEASURED on 2026-11-30 with this exact command, on the tree
           # carrying the cost policy and the quick-fix modals (6 new test files,
           # 36 tests: the dates modal and its side panel, the overdue reading, the
@@ -140,8 +145,8 @@ jobs:
           #
           # If a fourth pass lands on top of this one, MEASURE AGAIN rather than
           # adding the numbers up.
-          if [ "$N" -lt 911 ]; then
-            echo "::error::only $N web tests collected, expected at least 911: did a test file land outside the include glob in apps/web/vitest.config.ts?"
+          if [ "$N" -lt 941 ]; then
+            echo "::error::only $N web tests collected, expected at least 941: did a test file land outside the include glob in apps/web/vitest.config.ts?"
             exit 1
           fi
           for ZONE in America/Los_Angeles Pacific/Auckland; do

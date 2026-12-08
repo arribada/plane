@@ -51,6 +51,29 @@ CODE_PATTERN = re.compile(r"^[A-Z]{2,10}$")
 NODE_ID_PATTERN = re.compile(r"^[a-z0-9]{20,64}$")
 
 
+def _name_refusal(errors, name):
+    """The serializer's refusal of a project name, as a sentence, or None.
+
+    The wiki shows a non-409 `error` as it is, inside "Plane refused the request
+    (...)", and reads every 409 as "Plane already has a project with the
+    identifier X". A name refused for its characters, or already used, came back
+    as 409 identifier_taken, so the wiki blamed an identifier that was free
+    (2026-12-08). The characters are tested one by one against the model's own
+    pattern, so the list cannot drift from the rule.
+    """
+    codes = [str(code) for code in errors.get("name", [])]
+    if "PROJECT_NAME_CANNOT_CONTAIN_SPECIAL_CHARACTERS" in codes:
+        found = []
+        for char in name:
+            if char not in found and re.match(Project.FORBIDDEN_IDENTIFIER_CHARS_PATTERN, char):
+                found.append(char)
+        listed = " ".join(f"“{char}”" for char in found)
+        return f"a Plane project name cannot contain {listed}: letters, numbers, spaces, “/” and “–” are fine"
+    if "PROJECT_NAME_ALREADY_EXIST" in codes:
+        return f"Plane already has a project named “{name}”"
+    return None
+
+
 def _secret():
     return os.environ.get("WIKI_PROJECT_LINK_SECRET") or ""
 
@@ -208,10 +231,19 @@ class WikiProjectsEndpoint(BaseAPIView):
             context={"workspace_id": workspace.id},
         )
         if not serializer.is_valid():
-            taken = any(key in serializer.errors for key in ("identifier", "name"))
+            if "identifier" in serializer.errors:
+                return Response(
+                    {"error": "identifier_taken", "detail": serializer.errors},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            sentence = _name_refusal(serializer.errors, name)
             return Response(
-                {"error": "identifier_taken" if taken else "invalid_project", "detail": serializer.errors},
-                status=status.HTTP_409_CONFLICT if taken else status.HTTP_400_BAD_REQUEST,
+                {
+                    "error": sentence or "invalid_project",
+                    "code": "invalid_name" if sentence else "invalid_project",
+                    "detail": serializer.errors,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
         try:

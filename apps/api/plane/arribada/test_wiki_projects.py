@@ -186,6 +186,68 @@ def test_create_refuses_an_identifier_plane_already_has(money_project, secret, w
     assert Project.objects.count() == before
 
 
+# A refused NAME used to come back as 409 identifier_taken, which the wiki reads
+# as "Plane already has a project with the identifier X" — an identifier that was
+# free. Now a 400 whose `error` is the sentence the wiki shows as it is.
+
+
+def test_a_name_refused_for_its_characters_names_them_and_not_the_identifier(money_project, secret, wiki):
+    before = Project.objects.count()
+    answer = wiki.post(
+        _url(money_project),
+        {
+            "mode": "create",
+            "identifier": "STUG",
+            "name": "Sea Turtle Tag - GPS (v4.2)",
+            "wiki_node_id": NODE,
+            "actor_email": money_project["users"]["member"].email,
+        },
+        format="json",
+    )
+    assert answer.status_code == 400, answer.content
+    assert answer.json()["code"] == "invalid_name"
+    assert answer.json()["error"] == (
+        "a Plane project name cannot contain “-” “(” “.” “)”: letters, numbers, spaces, “/” and “–” are fine"
+    )
+    assert Project.objects.count() == before
+    assert not ProjectWikiDoc.objects.filter(doc_id=NODE).exists()
+
+
+def test_a_name_plane_already_uses_is_said_as_a_name(money_project, secret, wiki):
+    before = Project.objects.count()
+    answer = wiki.post(
+        _url(money_project),
+        {
+            "mode": "create",
+            "identifier": "STUG",
+            "name": "Tag",
+            "wiki_node_id": NODE,
+            "actor_email": money_project["users"]["member"].email,
+        },
+        format="json",
+    )
+    assert answer.status_code == 400, answer.content
+    assert answer.json()["error"] == "Plane already has a project named “Tag”"
+    assert Project.objects.count() == before
+
+
+def test_a_name_with_a_slash_and_an_en_dash_is_created(money_project, secret, wiki):
+    # The other direction: the characters the sentence says are fine, are.
+    answer = wiki.post(
+        _url(money_project),
+        {
+            "mode": "create",
+            "identifier": "STUG",
+            "name": "Sea Turtle Tag GPS/Argos – v4",
+            "wiki_node_id": NODE,
+            "actor_email": money_project["users"]["member"].email,
+        },
+        format="json",
+    )
+    assert answer.status_code == 201, answer.content
+    assert Project.objects.get(identifier="STUG").name == "Sea Turtle Tag GPS/Argos – v4"
+
+
 def test_create_needs_the_asker_to_be_a_plane_member(money_project, secret, wiki):
     before = Project.objects.count()
     answer = wiki.post(
